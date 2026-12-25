@@ -553,3 +553,27 @@ async fn the_access_list_survives_a_restart_on_postgres() {
     drop(k);
     db.drop_all().await;
 }
+
+/// Spec 0237: the operator's lists follow an address the operator changed.
+#[test]
+fn the_operators_lists_follow_a_changed_address() {
+    let from = |move_to: &'static str| {
+        dev_from(&move |n: &str| {
+            match n {
+                "KO_DEV_ACCESS" | "KO_DEV_OPERATORS" => Some("acme:jo@example.com"),
+                "KO_DEV_TENANT" => Some("acme"),
+                "KO_WORKSPACE_ADMIN_EMAIL" => Some("jo@example.com"),
+                "KO_BOOTSTRAP_ADMIN_MOVE_TO" => Some(move_to),
+                _ => None,
+            }
+            .map(str::to_owned)
+        })
+        .unwrap()
+    };
+    let moved = from("jo+sample@example.com");
+    for list in [&moved.access, &moved.operators] {
+        assert!(list.allows("acme", "jo+sample@example.com"));
+        assert!(!list.allows("main", "jo@example.com"));
+    }
+    assert!(!from("").access.allows("acme", "jo+sample@example.com"));
+}

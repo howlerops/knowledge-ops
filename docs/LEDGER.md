@@ -258,8 +258,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0232 | UI: side chat panel and phone sheet, chip under the turn, bring back card | 121 | code | claude-code-standard | landed | 95cc672 |
 | 0233 | MCP saves a document or an image to the caller's own Vault | 122 | code | claude-code-standard | landed | 6e285d5 |
 | 0234 | Connect your agent in Settings, with a pinned DeskDive release for desktop apps | 122 | code | claude-code-standard | landed | 6e285d5 |
-| 0235 | Shared entries, a change list and the personal token for them | 123 | code | claude-code-standard | ready |  |
-| 0236 | A real workspace beside the sample one, made from the environment | 123 | code | claude-code-standard | blocked |  |
+| 0235 | Shared entries, a change list and the personal token for them | 123 | code | claude-code-standard | landed | 3f4dd47 |
+| 0236 | A real workspace beside the sample one, made from the environment | 123 | code | claude-code-standard | landed | 3f4dd47 |
+| 0237 | The sample workspace's admin gets another address and keeps everything | 124 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

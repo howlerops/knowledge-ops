@@ -6,16 +6,21 @@
 //! Every later start finds it and changes nothing.
 //!
 //! One address belongs to one workspace (ADR 0022), so an address another workspace has is
-//! refused. A mistake here never stops the server or touches another workspace: it is one line at
+//! refused, unless `KO_BOOTSTRAP_ADMIN_MOVE_TO` gives the bootstrap workspace's member who has it
+//! another one first (spec 0237): the same person, with everything they have, under a new address.
+//! A mistake here never stops the server or touches another workspace: it is one line at
 //! error level, which names the setting and never the address.
+
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use ko_auth::normalize_email;
 use ko_control::{TenantStatus, validate_tenant_name};
-use ko_kernel::{Person, PersonId, Region};
+use ko_kernel::{Actor, Person, PersonId, Region};
 use ko_worker::{NewTenant, RuntimeError};
 
 use crate::ApiState;
+use crate::ChangeRequests;
 use crate::error::ApiError;
 use crate::magic::plausible_email;
 use crate::members::{Bootstrap, bootstrap_admin, clean_name, directory_error};
@@ -27,6 +32,10 @@ pub struct WorkspaceSettings {
     /// The name it is made with; renaming it later in Settings is kept.
     pub name: String,
     pub admin_email: String,
+    /// The bootstrap workspace (`KO_DEV_TENANT`).
+    pub bootstrap_slug: String,
+    /// The new address of the bootstrap workspace's member who has `admin_email`, if any does.
+    pub move_to: Option<String>,
 }
 
 impl std::fmt::Debug for WorkspaceSettings {
@@ -35,6 +44,8 @@ impl std::fmt::Debug for WorkspaceSettings {
             .field("slug", &self.slug)
             .field("name", &self.name)
             .field("admin_email", &"..")
+            .field("bootstrap_slug", &self.bootstrap_slug)
+            .field("move_to", &self.move_to.as_ref().map(|_| ".."))
             .finish()
     }
 }
@@ -70,12 +81,117 @@ impl WorkspaceSettings {
         }
         let name = set("KO_WORKSPACE_NAME").unwrap_or_else(|| slug.clone());
         let name = validate_tenant_name(&name).map_err(|e| format!("KO_WORKSPACE_NAME: {e}"))?;
+        let move_to = set("KO_BOOTSTRAP_ADMIN_MOVE_TO").map(|raw| normalize_email(&raw));
+        match &move_to {
+            Some(to) if !plausible_email(to) => {
+                return Err("KO_BOOTSTRAP_ADMIN_MOVE_TO is not an email address".to_owned());
+            }
+            Some(to) if *to == admin_email => {
+                return Err(
+                    "KO_BOOTSTRAP_ADMIN_MOVE_TO is the address of KO_WORKSPACE_ADMIN_EMAIL"
+                        .to_owned(),
+                );
+            }
+            _ => {}
+        }
         Ok(Some(Self {
             slug,
             name,
             admin_email,
+            bootstrap_slug: bootstrap,
+            move_to,
         }))
     }
+}
+
+/// Frees the address of `KO_WORKSPACE_ADMIN_EMAIL` (spec 0237): the bootstrap workspace's member who
+/// has it gets the address of `KO_BOOTSTRAP_ADMIN_MOVE_TO` instead, and keeps their id, so also
+/// their role, chats, files, tokens and sessions. `Ok(false)` when there is nothing to move, which
+/// is every start after the move. Refused, with nothing changed, when the new address is taken.
+pub async fn move_bootstrap_admin(
+    state: &ApiState,
+    requests: &dyn ChangeRequests,
+    want: &WorkspaceSettings,
+) -> Result<bool, ApiError> {
+    let Some(to) = &want.move_to else {
+        return Ok(false);
+    };
+    let si = state
+        .auth
+        .sign_in()
+        .ok_or_else(crate::signin::not_configured)?;
+    let dir = si.directory();
+    let registry = state.runtime.registry();
+    let control = |e| ApiError::from(RuntimeError::from(e));
+    let Some(bootstrap) = registry
+        .by_slug(&want.bootstrap_slug)
+        .await
+        .map_err(control)?
+    else {
+        return Ok(false);
+    };
+    let holder = match dir
+        .workspace_of(&want.admin_email)
+        .await
+        .map_err(directory_error)?
+    {
+        Some((tenant, user)) if tenant == bootstrap.id => user.id,
+        _ => return Ok(false),
+    };
+    if dir
+        .scim_managed(bootstrap.id)
+        .await
+        .map_err(directory_error)?
+    {
+        return Err(ApiError::conflict(
+            "managed_by_scim",
+            "an identity provider manages the bootstrap workspace's people; change the address there",
+        ));
+    }
+    let taken = dir
+        .workspace_of(to)
+        .await
+        .map_err(directory_error)?
+        .is_some()
+        || registry
+            .by_email(to)
+            .await
+            .map_err(control)?
+            .is_some_and(|t| t.id != bootstrap.id);
+    if taken {
+        return Err(ApiError::conflict(
+            "move_address_in_use",
+            "KO_BOOTSTRAP_ADMIN_MOVE_TO already belongs to a member or a workspace; give another address",
+        ));
+    }
+    // First what is kept by address, then the address: cut off in between, the next start sees the
+    // old address still in place and does both again.
+    requests
+        .move_address(&want.bootstrap_slug, &want.admin_email, to)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "the dev requests could not follow a changed address");
+            ApiError::internal()
+        })?;
+    dir.change_email(bootstrap.id, holder, to)
+        .await
+        .map_err(directory_error)?;
+    let rt = state.runtime.tenant(bootstrap.id).await?;
+    // The change is made and in the ledger; a missing audit entry does not undo it.
+    let audited = crate::audit::record_by(
+        &rt,
+        Actor::System,
+        "member_email_changed",
+        None,
+        serde_json::json!({ "person": holder }),
+    )
+    .await;
+    if audited.is_err() {
+        tracing::warn!(
+            "no audit entry for the changed address of the bootstrap workspace's member"
+        );
+    }
+    Ok(true)
 }
 
 /// Makes the workspace if it is not there, with its admin; see the module text. Idempotent.
@@ -118,7 +234,10 @@ pub async fn ensure_workspace(
         Some(t) if t.status == TenantStatus::Active => {
             // An active admin is left alone; a workspace that lost its only one gets this one.
             match bootstrap_admin(state, &want.slug, &want.admin_email).await? {
-                Bootstrap::Added | Bootstrap::NotNeeded | Bootstrap::NoWorkspace => {}
+                Bootstrap::Added
+                | Bootstrap::NotNeeded
+                | Bootstrap::NoWorkspace
+                | Bootstrap::AddressElsewhere => {}
             }
             Ok(WorkspaceOutcome::Existing)
         }
@@ -159,9 +278,45 @@ pub async fn ensure_workspace(
     }
 }
 
+/// The move, then the workspace. A move that is refused leaves the address taken, so the workspace is
+/// refused too and the first reason is the one to report.
+async fn run(
+    state: &ApiState,
+    requests: &dyn ChangeRequests,
+    want: &WorkspaceSettings,
+) -> (bool, Result<WorkspaceOutcome, ApiError>) {
+    match move_bootstrap_admin(state, requests, want).await {
+        Ok(moved) => (moved, ensure_workspace(state, want, Utc::now()).await),
+        Err(e) => (false, Err(e)),
+    }
+}
+
+/// What the last run did, in `KO_DATA_DIR/last-workspace.json`, for an operator without the log at
+/// hand. Codes only, never an address. Failing to write it is a warning.
+fn write_outcome(want: &WorkspaceSettings, moved: bool, done: &Result<WorkspaceOutcome, ApiError>) {
+    let Some(dir) = std::env::var("KO_DATA_DIR").ok().filter(|d| !d.is_empty()) else {
+        return;
+    };
+    let outcome = match done {
+        Ok(WorkspaceOutcome::Created) => "created",
+        Ok(WorkspaceOutcome::Existing) => "existing",
+        Err(e) => e.code,
+    };
+    let report = serde_json::json!({
+        "at": Utc::now().to_rfc3339(),
+        "workspace": want.slug,
+        "bootstrap_admin_moved": moved,
+        "outcome": outcome,
+    });
+    let path = std::path::Path::new(&dir).join("last-workspace.json");
+    if let Err(e) = std::fs::write(&path, report.to_string()) {
+        tracing::warn!(error = %e, "cannot write last-workspace.json");
+    }
+}
+
 /// Reads the settings and makes the workspace beside the start, so a start is no slower for it.
 /// The process stays up until it is done.
-pub(crate) fn spawn_from_env(state: &ApiState) {
+pub(crate) fn spawn_from_env(state: &ApiState, requests: Arc<dyn ChangeRequests>) {
     let settings = match WorkspaceSettings::from_lookup(&|name| std::env::var(name).ok()) {
         Ok(Some(s)) => s,
         Ok(None) => return,
@@ -174,14 +329,18 @@ pub(crate) fn spawn_from_env(state: &ApiState) {
     let busy = crate::background_work();
     tokio::spawn(async move {
         let _busy = busy;
-        match ensure_workspace(&state, &settings, Utc::now()).await {
+        let (moved, done) = run(&state, requests.as_ref(), &settings).await;
+        write_outcome(&settings, moved, &done);
+        match done {
             Ok(outcome) => tracing::info!(
                 workspace = %settings.slug,
                 ?outcome,
+                bootstrap_admin_moved = moved,
                 "KO_WORKSPACE_ADMIN_EMAIL checked"
             ),
             Err(e) => tracing::error!(
                 workspace = %settings.slug,
+                bootstrap_admin_moved = moved,
                 reason = %e.message,
                 "the workspace of KO_WORKSPACE_ADMIN_EMAIL was not made"
             ),

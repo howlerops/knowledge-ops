@@ -1101,6 +1101,34 @@ impl PgDevRequests {
         Ok(done.rows_affected())
     }
 
+    /// A person's address changed (spec 0237): their requests, notifications and entry in the
+    /// access list follow them, in one transaction. An entry `to` already has is kept, and the
+    /// change log is not touched.
+    pub async fn move_address(
+        &self,
+        tenant_slug: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(), PgError> {
+        let mut tx = self.pool.begin().await?;
+        for sql in [
+            "UPDATE dev_change_requests SET requester_email = $3
+             WHERE requester_slug = $1 AND requester_email = $2",
+            "UPDATE dev_notifications SET email = $3 WHERE tenant_slug = $1 AND email = $2",
+            "UPDATE dev_access SET email = $3 WHERE tenant_slug = $1 AND email = $2
+               AND NOT EXISTS (SELECT 1 FROM dev_access WHERE tenant_slug = $1 AND email = $3)",
+        ] {
+            sqlx::query(sql)
+                .bind(tenant_slug)
+                .bind(from)
+                .bind(to)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     // ------------------------------------------------------------ access (spec 0223)
 
     /// The in-app list, by workspace and address.

@@ -670,6 +670,16 @@ pub trait ChangeRequests: Send + Sync {
     /// blanked and their notifications deleted. The number of requests changed.
     async fn erase_person(&self, tenant: TenantId, person: PersonId) -> Result<u64, RequestsError>;
 
+    /// A person's address changed from `from` to `to` in the workspace `tenant_slug` (spec 0237):
+    /// their requests, notifications and entry in the in-app access list follow them. An entry
+    /// `to` already has is kept. The change log of the list is history and stays. Idempotent.
+    async fn move_address(
+        &self,
+        tenant_slug: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(), RequestsError>;
+
     // ---- the in-app access list (spec 0223)
 
     async fn access_list(&self) -> Result<Vec<DevAccessRow>, RequestsError>;
@@ -1279,6 +1289,35 @@ impl ChangeRequests for MemoryRequests {
             changed += 1;
         }
         Ok(changed)
+    }
+
+    async fn move_address(
+        &self,
+        tenant_slug: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(), RequestsError> {
+        let mut mem = self.mem();
+        for r in &mut mem.rows {
+            if r.requester_slug == tenant_slug && r.requester_email == from {
+                to.clone_into(&mut r.requester_email);
+            }
+        }
+        for n in &mut mem.notifications {
+            if n.tenant_slug == tenant_slug && n.email == from {
+                to.clone_into(&mut n.email);
+            }
+        }
+        let listed =
+            |a: &DevAccessRow, email: &str| a.tenant_slug == tenant_slug && a.email == email;
+        if !mem.access.iter().any(|a| listed(a, to)) {
+            for a in &mut mem.access {
+                if listed(a, from) {
+                    to.clone_into(&mut a.email);
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn access_list(&self) -> Result<Vec<DevAccessRow>, RequestsError> {

@@ -1,0 +1,6 @@
+id = "0236"
+commit = "3f4dd47"
+landed_at = "2026-12-24T22:26:00Z"
+agent = "lead"
+tests_passed = 2
+notes = "A second workspace made at start when KO_WORKSPACE_ADMIN_EMAIL is set. Live on 51b25d2; the first live try was refused as the address was the sample admin's, which spec 0237 answers."

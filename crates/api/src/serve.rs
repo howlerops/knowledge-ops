@@ -88,7 +88,7 @@ pub async fn serve_with(
 ) -> std::io::Result<()> {
     let settings = ServeSettings::from_env()?;
     bootstrap_first_admin(&state).await?;
-    crate::workspace::spawn_from_env(&state);
+    crate::workspace::spawn_from_env(&state, extras.dev.requests.clone());
     crate::startup::mark("first admin checked");
     // A port bound early (see `crate::early`) stops with the same switch the signals pull.
     let shutdown = crate::early::shutdown_for(addr).unwrap_or_default();

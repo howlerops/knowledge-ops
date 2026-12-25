@@ -523,6 +523,18 @@ impl ChangeRequests for PgChangeRequests {
             .map_err(unavailable)
     }
 
+    async fn move_address(
+        &self,
+        tenant_slug: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(), RequestsError> {
+        self.pg
+            .move_address(tenant_slug, from, to)
+            .await
+            .map_err(unavailable)
+    }
+
     async fn access_list(&self) -> Result<Vec<DevAccessRow>, RequestsError> {
         self.pg.access_list().await.map_err(unavailable)
     }

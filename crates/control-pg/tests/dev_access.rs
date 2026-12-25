@@ -160,3 +160,33 @@ async fn a_change_and_its_audit_row_commit_together() {
     assert_eq!(s.access_changes(10).await.unwrap().len(), 1);
     db.cleanup().await;
 }
+
+/// Spec 0237: an entry follows a changed address in its workspace, and never overwrites one that
+/// is there.
+#[tokio::test]
+async fn an_entry_follows_a_changed_address() {
+    let Some(db) = TestDb::migrated("an_entry_follows_a_changed_address").await else {
+        return;
+    };
+    let s = PgDevRequests::new(db.pool.clone());
+    let (old, new) = ("ada@example.com", "ada+old@example.com");
+    for e in [
+        entry("da_1", "acme", old, "engineer"),
+        entry("da_2", "globex", old, "shaper"),
+        entry("da_3", "globex", new, "engineer"),
+    ] {
+        s.access_add(&e, &owner(t0())).await.unwrap();
+    }
+    let changes = s.access_changes(10).await.unwrap();
+    for _ in 0..2 {
+        s.move_address("acme", old, new).await.unwrap();
+        s.move_address("globex", old, new).await.unwrap();
+    }
+    let role =
+        async |slug: &str, email: &str| s.access_find(slug, email).await.unwrap().map(|r| r.role);
+    assert_eq!(role("acme", old).await, None);
+    assert_eq!(role("acme", new).await.as_deref(), Some("engineer"));
+    assert_eq!(role("globex", new).await.as_deref(), Some("engineer"));
+    assert_eq!(role("globex", old).await.as_deref(), Some("shaper"));
+    assert_eq!(s.access_changes(10).await.unwrap(), changes);
+}

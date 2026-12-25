@@ -1,0 +1,6 @@
+id = "0235"
+commit = "3f4dd47"
+landed_at = "2026-12-24T22:26:00Z"
+agent = "lead"
+tests_passed = 14
+notes = "Shared entries over /v1/entries with a personal token or a session: save, update, retire, list, and a change list with one counter per workspace. No model reads an entry on its own. ci and ui green on 51b25d2; live there. Gaps: a retired entry cannot be brought back, only the text is versioned, no button in the app makes an entry. The routes were not tried on the live app from the lead's session (its network cannot reach the Fly host)."

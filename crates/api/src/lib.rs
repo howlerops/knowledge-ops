@@ -113,7 +113,7 @@ pub use shared_queue::SharedJobQueue;
 pub use signin::{LOGIN_COOKIE, SESSION_COOKIE, SignIn};
 pub use slack::ApiSlackDirectory;
 pub use ui::{UI_CSP, UiError};
-pub use workspace::{WorkspaceOutcome, WorkspaceSettings, ensure_workspace};
+pub use workspace::{WorkspaceOutcome, WorkspaceSettings, ensure_workspace, move_bootstrap_admin};
 
 /// Shared state of the router.
 #[derive(Clone)]

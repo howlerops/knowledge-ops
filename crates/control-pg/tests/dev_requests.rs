@@ -212,6 +212,21 @@ async fn dev_requests_round_trip() {
     assert_eq!(dropped_canaries, vec!["abcdef0123456789".to_owned()]);
     assert_eq!(s.screenshot("cr_one", "after").await.unwrap(), None);
 
+    // A changed address (spec 0237): the request and its notifications follow, in that workspace.
+    let (old, new) = ("ada@example.com", "ada+old@example.com");
+    s.move_address("globex", old, new).await.unwrap();
+    assert_eq!(s.get("cr_one").await.unwrap().unwrap().requester_email, old);
+    let had = s.notifications("acme", old, 10).await.unwrap();
+    for _ in 0..2 {
+        s.move_address("acme", old, new).await.unwrap();
+        assert_eq!(s.get("cr_one").await.unwrap().unwrap().requester_email, new);
+        let (unread, items) = s.notifications("acme", new, 10).await.unwrap();
+        assert_eq!((unread, items.len()), (had.0, 1));
+        assert_eq!(items[0].id, had.1[0].id);
+        assert!(s.notifications("acme", old, 10).await.unwrap().1.is_empty());
+    }
+    s.move_address("acme", new, old).await.unwrap();
+
     // Erasure blanks the requester and removes their notifications.
     assert_eq!(s.erase_person(tenant, person, "Someone").await.unwrap(), 1);
     let erased = s.get("cr_one").await.unwrap().unwrap();

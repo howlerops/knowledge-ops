@@ -562,6 +562,9 @@ pub enum Bootstrap {
     NotNeeded,
     /// No workspace with that slug, or sign-in is not set up on this server: nothing changed.
     NoWorkspace,
+    /// The workspace has no active admin member, but the address belongs to another workspace:
+    /// nothing changed.
+    AddressElsewhere,
 }
 
 /// `KO_BOOTSTRAP_ADMIN_EMAIL` (spec 0208): if the workspace `slug` has no active admin member
@@ -624,6 +627,13 @@ pub async fn bootstrap_admin(
                 .map_err(directory_error)?;
         }
         None => {
+            // One address, one workspace (ADR 0022): the address may have moved on (spec 0237).
+            if let Some((other, _)) = dir.workspace_of(&email).await.map_err(directory_error)?
+                && other != tenant
+            {
+                tracing::warn!(%tenant, "no admin member was added: the address of the setting belongs to another workspace");
+                return Ok(Bootstrap::AddressElsewhere);
+            }
             let user = dir
                 .create_user(
                     tenant,

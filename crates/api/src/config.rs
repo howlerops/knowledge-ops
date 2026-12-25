@@ -614,6 +614,19 @@ pub fn dev_from(get: &dyn Fn(&str) -> Option<String>) -> Result<crate::DevSettin
             .map_err(|e| err(e.to_string()))?,
         None => crate::DevAccess::none(),
     };
+    // A member whose address was changed by the operator keeps what the lists give them (0237).
+    let (access, operators) = match crate::WorkspaceSettings::from_lookup(&get) {
+        Ok(Some(crate::WorkspaceSettings {
+            bootstrap_slug: slug,
+            admin_email: from,
+            move_to: Some(to),
+            ..
+        })) => (
+            access.with_moved(&slug, &from, &to),
+            operators.with_moved(&slug, &from, &to),
+        ),
+        _ => (access, operators),
+    };
     let number = |name: &str, min: u64, max: u64, default: u64| -> Result<u64, ConfigError> {
         match get(name) {
             None => Ok(default),
