@@ -122,6 +122,9 @@ secrets:
   # made at start if it is not there. An address no other workspace here has. Empty (the default):
   # no second workspace.
   workspaceAdminEmail: ""
+  # Key in this Secret holding KO_BOOTSTRAP_ADMIN_MOVE_TO (spec 0237): the new address of the first
+  # workspace's member who has the address above, so that it is free. Empty (the default): not set.
+  bootstrapAdminMoveTo: ""
 
 # ---------------------------------------------------------------- dev access (spec 0097, 0100)
 # Operator staff who can file change requests from the live app, and the canary UI bundles they

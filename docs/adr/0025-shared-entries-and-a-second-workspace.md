@@ -2,7 +2,7 @@
 
 - **Status:** proposed (2026-12-24). The owner asked for the connection to be built; he approves
   this record with the merge.
-- **Specs:** 0235 (shared entries), 0236 (a second workspace from the environment)
+- **Specs:** 0235 (shared entries), 0236 (a second workspace from the environment), 0237 (its admin takes the sample admin's address)
 
 ## Context
 
@@ -39,6 +39,9 @@ the automatic reading, any list of changes, and a second workspace.
    they add. If one address could be in two workspaces and switch between them, an admin of one could
    add a person, sign in as them and walk into the other. So the real workspace's admin uses an address
    the sample workspace does not have; a plus-address of the same mailbox works.
+   Or the other way round (spec 0237, 2026-12-25): the operator gives the sample's admin another
+   address first. An address stays unchangeable inside the product, for an admin and for SCIM alike:
+   changing someone's address changes who can sign in as them, so only the environment can.
 
 ## Consequences
 

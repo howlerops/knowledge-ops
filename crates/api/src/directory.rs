@@ -526,6 +526,60 @@ impl ApiDirectory {
         .await
     }
 
+    /// Gives the person another email address and changes nothing else: they keep their id, and
+    /// with it their role, chats, files, tokens and sessions. `Conflict` if a live person of this
+    /// workspace has the address; the other workspaces are the caller's to check (spec 0237).
+    pub(crate) async fn change_email(
+        &self,
+        tenant: TenantId,
+        person: PersonId,
+        to: &str,
+    ) -> Result<(), DirectoryError> {
+        let _guard = self.write.lock().await;
+        let rt = self.rt(tenant).await?;
+        let to = normalize_email(to);
+        let snap = self.snapshot(&rt).await?;
+        let address =
+            |p: &Record<Person>| normalize_email(p.value.email.as_deref().unwrap_or_default());
+        if !snap.live().any(|p| p.value.id == person) {
+            return Err(DirectoryError::NotFound);
+        }
+        if snap
+            .live()
+            .any(|p| p.value.id != person && address(p) == to)
+        {
+            return Err(DirectoryError::Conflict);
+        }
+        let sys = rt.system_ctx();
+        self.retry(|| async {
+            let view = rt.graph.view(&sys, &Ref::main()).await?;
+            let Some(record) = view.record::<Person>(person.into()).await? else {
+                return Ok(());
+            };
+            let mut record = record.into_inner();
+            // Erased meanwhile: an address is never put back.
+            if record.value.email.is_none() {
+                return Ok(());
+            }
+            record.value.email = Some(to.clone());
+            let mut tx = rt
+                .graph
+                .tx_at(&sys, &ko_kernel::BranchName::main(), view.commit())
+                .await?;
+            tx.put(record)?;
+            tx.commit(
+                Cause::System {
+                    job: "members".to_owned(),
+                },
+                "members: change email",
+                Vec::new(),
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+    }
+
     /// The person's email removed from the graph, in one commit that carries an erasure mark, so
     /// the purge rewrites older stored versions of the person too (spec 0208, person erasure).
     /// `Ok(None)` when the person has no email left. The caller queues the purge.

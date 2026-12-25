@@ -18,11 +18,13 @@ use chrono::Utc;
 use common::*;
 use http_body_util::BodyExt;
 use ko_api::{
-    ApiExtras, ApiState, DevTokens, Identity, Quotas, SignIn, WorkspaceOutcome, WorkspaceSettings,
-    ensure_workspace, router_with,
+    ApiExtras, ApiState, Bootstrap, ChangeRequests, DevTokens, Identity, MemoryRequests, Quotas,
+    SignIn, WorkspaceOutcome, WorkspaceSettings, bootstrap_admin, ensure_workspace,
+    move_bootstrap_admin, router_with,
 };
 use ko_auth::{MemorySessions, RecordingMailer, SessionConfig, SystemClock};
 use ko_control::MemorySecrets;
+use ko_control_pg::{AccessActor, AccessOutcome, DevAccessRow};
 use ko_kernel::PersonId;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -61,6 +63,7 @@ struct Rig {
     state: ApiState,
     router: Router,
     dev: DevTokens,
+    mailer: RecordingMailer,
 }
 
 fn rig_on(options: WorldOptions, quotas: Quotas) -> Rig {
@@ -69,6 +72,7 @@ fn rig_on(options: WorldOptions, quotas: Quotas) -> Rig {
         ..options
     });
     let dev = DevTokens::new();
+    let mailer = RecordingMailer::new();
     let auth = SignIn::new(w.rt.clone(), Arc::new(MemorySecrets::new()))
         .unwrap()
         .with_public_url(PUBLIC)
@@ -77,7 +81,7 @@ fn rig_on(options: WorldOptions, quotas: Quotas) -> Rig {
             Arc::new(SystemClock),
             SessionConfig::default(),
         )))
-        .with_mailer(Arc::new(RecordingMailer::new()))
+        .with_mailer(Arc::new(mailer.clone()))
         .with_start_floor(std::time::Duration::ZERO)
         .wrap(Some(Arc::new(dev.clone())));
     let state = ApiState {
@@ -97,6 +101,7 @@ fn rig_on(options: WorldOptions, quotas: Quotas) -> Rig {
         state,
         router,
         dev,
+        mailer,
     }
 }
 
@@ -551,8 +556,8 @@ async fn entries_are_saved_changed_replaced_retired_listed_and_followed() {
     life(rig()).await;
 }
 
-#[tokio::test]
-async fn the_same_on_postgres() {
+/// Runs `test` on a schema of its own in the test database, or says it was skipped.
+async fn on_postgres<F: std::future::Future<Output = ()> + Send + 'static>(test: fn(Rig) -> F) {
     let Ok(base) = std::env::var("KO_TEST_DATABASE_URL") else {
         println!("SKIPPED: KO_TEST_DATABASE_URL is not set");
         return;
@@ -571,7 +576,7 @@ async fn the_same_on_postgres() {
         .unwrap()
         .with_group_commit(true);
     store.migrate().await.unwrap();
-    let ran = tokio::spawn(life(rig_on(
+    let ran = tokio::spawn(test(rig_on(
         WorldOptions {
             store: Some(Arc::new(store)),
             ..WorldOptions::default()
@@ -584,6 +589,11 @@ async fn the_same_on_postgres() {
         .await
         .unwrap();
     ran.unwrap();
+}
+
+#[tokio::test]
+async fn the_same_on_postgres() {
+    on_postgres(life).await;
 }
 
 #[tokio::test]
@@ -1234,6 +1244,8 @@ async fn a_second_workspace_is_made_once_beside_the_first() {
         slug: "real".to_owned(),
         name: "Real".to_owned(),
         admin_email: email.to_owned(),
+        bootstrap_slug: "dev".to_owned(),
+        move_to: None,
     };
     // An address of the sample workspace is refused and nothing is made.
     let e = ensure_workspace(&r.state, &want("jo@example.com"), Utc::now())
@@ -1309,4 +1321,258 @@ async fn a_second_workspace_is_made_once_beside_the_first() {
     r.save(&token, entry("Real", "Real text.")).await;
     assert_eq!(titles(&r.changes(&sample, 0).await), ["Sample"]);
     assert_eq!(titles(&r.changes(&token, 0).await), ["Real"]);
+}
+
+#[test]
+fn the_move_setting_is_an_address_of_its_own() {
+    let with = |to: &'static str| {
+        settings(&[
+            ("KO_WORKSPACE_ADMIN_EMAIL", "jo@example.com"),
+            ("KO_BOOTSTRAP_ADMIN_MOVE_TO", to),
+        ])
+    };
+    let s = with(" Jo+Sample@Example.com ").unwrap().unwrap();
+    assert_eq!(s.move_to.as_deref(), Some("jo+sample@example.com"));
+    assert_eq!(s.bootstrap_slug, "dev");
+    assert!(!format!("{s:?}").contains("example.com"));
+    assert_eq!(with(" ").unwrap().unwrap().move_to, None);
+    for bad in ["jo", "JO@example.com"] {
+        let e = with(bad).unwrap_err();
+        assert!(e.starts_with("KO_BOOTSTRAP_ADMIN_MOVE_TO"), "{e}");
+        assert!(!e.to_lowercase().contains("jo@"), "{e}");
+    }
+    // Without a second workspace there is nothing to free an address for.
+    assert_eq!(
+        settings(&[("KO_BOOTSTRAP_ADMIN_MOVE_TO", "jo+sample@example.com")]),
+        Ok(None)
+    );
+}
+
+const OLD: &str = "jo@example.com";
+const NEW: &str = "jo+sample@example.com";
+
+fn move_to(to: &str) -> WorkspaceSettings {
+    WorkspaceSettings {
+        slug: "real".to_owned(),
+        name: "Real".to_owned(),
+        admin_email: OLD.to_owned(),
+        bootstrap_slug: "dev".to_owned(),
+        move_to: Some(to.to_owned()),
+    }
+}
+
+/// The people an operator of `slug` sees: (id, email, admin).
+async fn members(r: &Rig, slug: &str) -> Vec<(String, String, bool)> {
+    let v = r
+        .t(&format!("op-{slug}"), "GET", "/v1/members", None)
+        .await
+        .is(200);
+    v["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["id"].as_str().unwrap().to_owned(),
+                m["email"].as_str().unwrap().to_owned(),
+                m["admin"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Asks for an emailed link and signs in with it: what `/v1/me` then says.
+async fn sign_in_by_mail(r: &Rig, email: &str) -> Value {
+    let before = r.mailer.sent().len();
+    let post = |uri: &str, body: Value| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-requested-with", "ko")
+            .header(header::ORIGIN, PUBLIC)
+            .header(header::HOST, "ko.example")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let started = r
+        .router
+        .clone()
+        .oneshot(post("/auth/magic/start", json!({ "email": email })))
+        .await
+        .unwrap();
+    assert_eq!(started.status(), StatusCode::ACCEPTED);
+    let mut waited = 0;
+    while r.mailer.sent().len() == before {
+        waited += 1;
+        assert!(waited < 500, "no mail was sent");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let mail = r.mailer.sent().pop().unwrap();
+    assert_eq!(mail.to, email);
+    let token: String = mail
+        .text
+        .split("token=")
+        .nth(1)
+        .unwrap()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    let done = r
+        .router
+        .clone()
+        .oneshot(post("/auth/magic/finish", json!({ "token": token })))
+        .await
+        .unwrap();
+    assert_eq!(done.status(), StatusCode::OK);
+    let session = done
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|l| l.strip_prefix("ko_session="))
+        .map(|v| v.split(';').next().unwrap().to_owned())
+        .unwrap();
+    r.send(By::Session(&session), "GET", "/v1/me", None)
+        .await
+        .is(200)
+}
+
+/// Spec 0237, on whichever store `r` runs over.
+async fn moved(r: Rig) {
+    r.workspace("dev").await;
+    let (jo, session, token) = r.person("op-dev", OLD, true).await;
+    let kept = r.save(&token, entry("Sample", "Sample text.")).await;
+    let thread = r
+        .send(
+            By::Session(&session),
+            "POST",
+            "/v1/threads",
+            Some(json!({ "title": "Mine alone" })),
+        )
+        .await
+        .is(201);
+    let threads = r
+        .send(By::Session(&session), "GET", "/v1/threads", None)
+        .await
+        .is(200);
+    assert!(threads.to_string().contains("Mine alone"), "{thread}");
+    let before = members(&r, "dev").await;
+    assert!(
+        before.contains(&(jo.to_string(), OLD.to_owned(), true)),
+        "{before:?}"
+    );
+    let requests = MemoryRequests::new();
+    let actor = AccessActor {
+        by_email: "owner@example.com".to_owned(),
+        by_tenant_slug: "dev".to_owned(),
+        at: Utc::now(),
+    };
+    let row = |id: &str, slug: &str| DevAccessRow {
+        id: id.to_owned(),
+        tenant_slug: slug.to_owned(),
+        email: OLD.to_owned(),
+        role: "engineer".to_owned(),
+        monthly_runs: None,
+        added_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    for (id, slug) in [("da_1", "dev"), ("da_2", "other")] {
+        assert!(matches!(
+            requests
+                .access_add(row(id, slug), actor.clone())
+                .await
+                .unwrap(),
+            AccessOutcome::Done { .. }
+        ));
+    }
+
+    // A taken address is refused and nothing changes.
+    r.join("op-dev", "ann@example.com", false).await;
+    let e = move_bootstrap_admin(&r.state, &requests, &move_to("ann@example.com"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "move_address_in_use");
+    assert!(!e.message.contains('@'));
+    let as_before = members(&r, "dev").await;
+    assert!(
+        before.iter().all(|m| as_before.contains(m)),
+        "{as_before:?}"
+    );
+    assert!(requests.access_find("dev", OLD).await.unwrap().is_some());
+
+    let want = move_to(NEW);
+    assert!(
+        move_bootstrap_admin(&r.state, &requests, &want)
+            .await
+            .unwrap()
+    );
+    // The same person: one address changed, nobody added, still the admin.
+    let after = members(&r, "dev").await;
+    assert_eq!(after.len(), before.len() + 1, "only Ann joined");
+    assert!(after.contains(&(jo.to_string(), NEW.to_owned(), true)));
+    assert!(!after.iter().any(|(_, email, _)| email == OLD));
+    // Their session, token, chat and entry are as they were.
+    let me = r
+        .send(By::Session(&session), "GET", "/v1/me", None)
+        .await
+        .is(200);
+    assert_eq!(me["tenant"]["slug"], "dev");
+    assert!(me["can"].as_array().unwrap().contains(&json!("admin")));
+    assert_eq!(
+        r.send(By::Session(&session), "GET", "/v1/threads", None)
+            .await
+            .is(200),
+        threads
+    );
+    assert_eq!(r.t(&token, "GET", &uri(&kept), None).await.is(200), kept);
+    // What is kept by address followed, in this workspace only.
+    assert!(requests.access_find("dev", OLD).await.unwrap().is_none());
+    assert!(requests.access_find("dev", NEW).await.unwrap().is_some());
+    assert!(requests.access_find("other", OLD).await.unwrap().is_some());
+
+    // The address is free: the workspace is made, and later starts change nothing.
+    assert_eq!(
+        ensure_workspace(&r.state, &want, Utc::now()).await.unwrap(),
+        WorkspaceOutcome::Created
+    );
+    for _ in 0..2 {
+        assert!(
+            !move_bootstrap_admin(&r.state, &requests, &want)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            ensure_workspace(&r.state, &want, Utc::now()).await.unwrap(),
+            WorkspaceOutcome::Existing
+        );
+    }
+    assert_eq!(members(&r, "dev").await, after);
+
+    // Each address opens its own workspace, and the sample's content is only in the sample.
+    let sample = sign_in_by_mail(&r, NEW).await;
+    assert_eq!(sample["tenant"]["slug"], "dev");
+    assert_eq!(sample["person"], json!(jo));
+    let real = sign_in_by_mail(&r, OLD).await;
+    assert_eq!(real["tenant"]["slug"], "real");
+    assert_ne!(real["person"], json!(jo));
+
+    // A workspace without an admin whose bootstrap setting still has the old address leaves it
+    // where it is now.
+    r.workspace("third").await;
+    assert_eq!(
+        bootstrap_admin(&r.state, "third", OLD).await.unwrap(),
+        Bootstrap::AddressElsewhere
+    );
+    assert!(members(&r, "third").await.is_empty());
+}
+
+#[tokio::test]
+async fn the_sample_admin_moves_to_another_address_and_keeps_everything() {
+    moved(rig()).await;
+}
+
+#[tokio::test]
+async fn the_sample_admin_moves_the_same_on_postgres() {
+    on_postgres(moved).await;
 }

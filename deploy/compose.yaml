@@ -65,6 +65,8 @@ services:
       # A second workspace (spec 0236), made when its admin's address is set in deploy/.env. The
       # address must be one no other workspace here has.
       KO_WORKSPACE_ADMIN_EMAIL: ${KO_WORKSPACE_ADMIN_EMAIL:-}
+      # The new address of the first workspace's member who has that one, to free it (spec 0237).
+      KO_BOOTSTRAP_ADMIN_MOVE_TO: ${KO_BOOTSTRAP_ADMIN_MOVE_TO:-}
       KO_WORKSPACE_SLUG: ${KO_WORKSPACE_SLUG:-}
       KO_WORKSPACE_NAME: ${KO_WORKSPACE_NAME:-}
 

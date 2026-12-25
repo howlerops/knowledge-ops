@@ -282,6 +282,7 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           KO_WORKSPACE_ADMIN_EMAIL: ${{ secrets.KO_WORKSPACE_ADMIN_EMAIL }}
+          KO_BOOTSTRAP_ADMIN_MOVE_TO: ${{ secrets.KO_BOOTSTRAP_ADMIN_MOVE_TO }}
         run: bash scripts/dev/stage_workspace_admin.sh "$APP"
 
       # A build deploy passes the commit and the build time, which /healthz then reports (spec

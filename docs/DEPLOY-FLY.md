@@ -178,6 +178,15 @@ one on the same Machine and database:
 4. Sign out, and sign in with that address. The emailed link opens the new workspace. Its name can be
    changed in Settings.
 
+To see what happened without the log: `KO_DATA_DIR/last-workspace.json` on the Machine holds the time,
+the workspace and an outcome (`created`, `existing` or an error code), and no address.
+
+To give the new workspace the address the sample workspace's admin has (spec 0237), also add the
+repository secret `KO_BOOTSTRAP_ADMIN_MOVE_TO` with another address for the sample's admin, then deploy.
+At that start the sample's admin gets the new address and keeps everything, and the workspace is made
+with the old one. Take a database backup first: the move is an ordinary change, but nothing moves it back by itself. Afterwards each address signs in to its own
+workspace. A browser that was signed in to the sample stays signed in to it.
+
 There is no route or command that removes a workspace. Both workspaces share the 3 GB volume:
 `KO_QUOTA_STORAGE_BYTES` counts each on its own, and `KO_MIN_FREE_MB` is what keeps it from filling.
 

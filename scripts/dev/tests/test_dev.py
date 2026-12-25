@@ -1681,7 +1681,7 @@ echo "staged"
 class StageWorkspaceAdmin(unittest.TestCase):
     """scripts/dev/stage_workspace_admin.sh (spec 0236)."""
 
-    def stage(self, value):
+    def stage(self, value, move_to=None):
         with tempfile.TemporaryDirectory() as d:
             t = pathlib.Path(d)
             (t / "flyctl").write_text(STUB_FLYCTL)
@@ -1691,6 +1691,8 @@ class StageWorkspaceAdmin(unittest.TestCase):
             env = {"KO_DEV_FLYCTL": str(t / "flyctl"), "STUB_RECORD": str(record)}
             if value is not None:
                 env["KO_WORKSPACE_ADMIN_EMAIL"] = value
+            if move_to is not None:
+                env["KO_BOOTSTRAP_ADMIN_MOVE_TO"] = move_to
             r = run(["bash", str(DEV / "stage_workspace_admin.sh"), "knowledge-ops"], env=env, cwd=t)
             calls = [((record / f"fly-{i}.args").read_text().split("\n")[:-1],
                       (record / f"fly-{i}.stdin").read_text())
@@ -1718,6 +1720,22 @@ class StageWorkspaceAdmin(unittest.TestCase):
             self.assertEqual((r.returncode, calls), (0, []), value)
             self.assertIn("::warning::KO_WORKSPACE_ADMIN_EMAIL", r.stdout)
             self.assertNotIn(value.strip(), r.stdout.replace("KO_WORKSPACE_ADMIN_EMAIL", ""))
+
+    def test_the_sample_admins_new_address_goes_with_it(self):
+        r, calls = self.stage("jo@example.com", "jo+sample@example.com")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([(a[-1], stdin) for a, stdin in calls],
+                         [("KO_BOOTSTRAP_ADMIN_MOVE_TO=-", "jo+sample@example.com"),
+                          ("KO_WORKSPACE_ADMIN_EMAIL=-", "jo@example.com")])
+        self.assertNotIn("example.com", r.stdout + r.stderr)
+        # Unset: as before. A bad one stages neither. Alone, it does nothing.
+        r, calls = self.stage("jo@example.com", "")
+        self.assertEqual([a[-1] for a, _ in calls], ["KO_WORKSPACE_ADMIN_EMAIL=-"])
+        r, calls = self.stage("jo@example.com", "jo")
+        self.assertEqual((r.returncode, calls), (0, []))
+        self.assertIn("::warning::KO_BOOTSTRAP_ADMIN_MOVE_TO", r.stdout)
+        r, calls = self.stage(None, "jo+sample@example.com")
+        self.assertEqual((r.returncode, calls), (0, []))
 
 
 class StageFlySecrets(unittest.TestCase):

@@ -180,6 +180,13 @@ spec:
                   name: {{ $.Values.secrets.name }}
                   key: {{ . }}
             {{- end }}
+            {{- with .Values.secrets.bootstrapAdminMoveTo }}
+            - name: KO_BOOTSTRAP_ADMIN_MOVE_TO
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.secrets.name }}
+                  key: {{ . }}
+            {{- end }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           resources:

@@ -77,6 +77,17 @@ impl DevAccess {
         self.entries.iter().any(|(s, e)| s == slug && *e == email)
     }
 
+    /// Whoever is listed as `from` in the tenant with `slug` is also listed as `to`: the person's
+    /// address was changed (spec 0237) and the operator's list still has the old one.
+    #[must_use]
+    pub fn with_moved(mut self, slug: &str, from: &str, to: &str) -> Self {
+        let pair = (slug.to_owned(), normalize_email(to));
+        if self.allows(slug, from) && !self.entries.contains(&pair) {
+            self.entries.push(pair);
+        }
+        self
+    }
+
     /// The entries in the order listed: (tenant slug, normalised email).
     pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
         self.entries.iter().map(|(s, e)| (s.as_str(), e.as_str()))
@@ -144,6 +155,27 @@ mod tests {
             assert_eq!(e.position, position, "{raw}");
             assert!(!e.to_string().contains("x.io"), "{e}");
         }
+    }
+
+    #[test]
+    fn who_is_listed_stays_listed_under_a_changed_address() {
+        let a = DevAccess::parse("acme:ada@example.com,globex:bo@example.com").unwrap();
+        let moved = a
+            .clone()
+            .with_moved("acme", "ADA@example.com", "Ada+Old@example.com");
+        assert!(moved.allows("acme", "ada+old@example.com"));
+        assert!(!moved.allows("globex", "ada+old@example.com"));
+        assert_eq!(
+            moved
+                .clone()
+                .with_moved("acme", "ada@example.com", "ada+old@example.com"),
+            moved
+        );
+        assert_eq!(
+            a.clone()
+                .with_moved("acme", "bo@example.com", "x@example.com"),
+            a
+        );
     }
 
     #[test]
